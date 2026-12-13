@@ -35,10 +35,11 @@ Install dependencies, apply the checked-in SQLite migration, and start Express:
 Set-Location backend
 npm install
 npx prisma migrate deploy
+npm run db:seed
 npm run dev
 ```
 
-The API listens on `http://localhost:8000`. Public registration always creates a regular user; the configured administrator is created or promoted on startup.
+The API listens on `http://localhost:8000`. The seed command idempotently adds ten upcoming sample events across Music, Ideas, Sports, Theatre, and Festivals. Their dates are calculated relative to the seed run, and the card artwork is served from the frontend's local `public/images/events/` assets. Public registration always creates a regular user; the configured administrator is created or promoted on startup.
 
 ### 2. Start the React app
 
@@ -92,7 +93,7 @@ All routes are prefixed with `/api`.
 | `GET /bookings/me` | Signed-in user | List the current user's bookings |
 | `POST /bookings/{id}/cancel` | Booking owner | Cancel before the event starts |
 
-Send protected requests with `Authorization: Bearer <access_token>`. Event records contain a unique ID and case-insensitive unique code, name, venue, category, start time, price, and available seat count. Booking records preserve the purchase-time total and include the booking time and `confirmed`/`cancelled` status.
+Send protected requests with `Authorization: Bearer <access_token>`. Event records contain a unique ID and case-insensitive unique code, name, venue, category, optional image URL, start time, price, and available seat count. Booking records preserve the purchase-time total and include the booking time and `confirmed`/`cancelled` status. Discovery filters are accepted by `GET /events` using `name`, `venue`, `category`, `start_date`, `end_date`, `min_price`, and `max_price`.
 
 The API rejects invalid ticket quantities without changing inventory, prevents booking past events or booking more seats than remain, and prevents duplicate event codes. Cancelling a booking is owner-only, can happen once and only before the event starts, and restores the reserved seats.
 

@@ -12,6 +12,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "db:migrate": "prisma migrate dev",
+    "db:seed": "prisma db seed",
     "db:test:reset": "cross-env DATABASE_URL=file:./test.db prisma db push --force-reset",
     "test": "npm run db:test:reset && cross-env DATABASE_URL=file:./test.db jest --runInBand"
   },

@@ -1,6 +1,7 @@
 import request from "supertest";
 import { PrismaClient } from "@prisma/client";
 import { createApp } from "../src/app";
+import { seedEvents } from "../src/seedEvents";
 
 const prisma = new PrismaClient();
 const app = createApp(prisma);
@@ -18,6 +19,7 @@ function eventPayload(overrides: Record<string, unknown> = {}) {
     starts_at: futureDate(),
     ticket_price: 24.5,
     seats_available: 10,
+    image_url: null,
     ...overrides,
   };
 }
@@ -29,7 +31,9 @@ async function register(email = "guest@example.com"): Promise<string> {
     password: "correct horse battery",
   });
   expect(response.status).toBe(201);
-  return response.body.access_token as string;
+  const token = response.body.access_token as string;
+  expect(token.split(".")).toHaveLength(3);
+  return token;
 }
 
 async function createAdmin(): Promise<string> {
@@ -155,9 +159,67 @@ describe("authentication and event administration", () => {
       .set("Authorization", `Bearer ${token}`);
     expect(deleted.status).toBe(204);
   });
+
+  it("lists admin-created upcoming events with their image URLs", async () => {
+    const token = await createAdmin();
+    const created = await createEvent(token, eventPayload({ image_url: "/images/events/music.svg" }));
+    const response = await request(app).get("/api/events");
+
+    expect(created.status).toBe(201);
+    expect(created.body.image_url).toBe("/images/events/music.svg");
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual([
+      expect.objectContaining({
+        id: created.body.id,
+        name: "Future Sounds",
+        image_url: "/images/events/music.svg",
+      }),
+    ]);
+    const musicFilter = await request(app).get("/api/events").query({ category: "music" });
+    expect(musicFilter.body.map((event: { id: string }) => event.id)).toEqual([created.body.id]);
+  });
+
+  it("rejects unsafe event image URLs", async () => {
+    const token = await createAdmin();
+    const response = await createEvent(token, eventPayload({ image_url: "javascript:alert(1)" }));
+
+    expect(response.status).toBe(422);
+    expect(response.body.detail).toMatch(/image_url/i);
+  });
 });
 
 describe("booking inventory and cancellation", () => {
+  it("requires a valid JWT to book and access personal bookings", async () => {
+    const adminToken = await createAdmin();
+    const event = await createEvent(adminToken);
+    const anonymousBooking = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .send({ tickets: 1 });
+    const invalidTokenBooking = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .set("Authorization", "Bearer invalid-token")
+      .send({ tickets: 1 });
+    const anonymousBookings = await request(app).get("/api/bookings/me");
+
+    await register("buyer@example.com");
+    const login = await request(app).post("/api/auth/login").send({
+      email: "buyer@example.com",
+      password: "correct horse battery",
+    });
+    expect(login.body.access_token.split(".")).toHaveLength(3);
+    const authenticatedBooking = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .set("Authorization", `Bearer ${login.body.access_token}`)
+      .send({ tickets: 1 });
+
+    expect(anonymousBooking.status).toBe(401);
+    expect(invalidTokenBooking.status).toBe(401);
+    expect(anonymousBookings.status).toBe(401);
+    expect(login.status).toBe(200);
+    expect(authenticatedBooking.status).toBe(201);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(9);
+  });
+
   it("stores the purchase-time total and restores seats on owner cancellation once", async () => {
     const adminToken = await createAdmin();
     const event = await createEvent(adminToken);
@@ -168,8 +230,30 @@ describe("booking inventory and cancellation", () => {
       .send({ tickets: 2 });
 
     expect(booking.status).toBe(201);
-    expect(booking.body.total_price).toBe(49);
+    expect(booking.body).toMatchObject({
+      event_id: event.body.id,
+      event_code: event.body.code,
+      event_name: event.body.name,
+      tickets: 2,
+      total_price: 49,
+      status: "confirmed",
+      venue: event.body.venue,
+    });
+    expect(booking.body.starts_at).toBe(event.body.starts_at);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(8);
+
+    const myBookings = await request(app)
+      .get("/api/bookings/me")
+      .set("Authorization", `Bearer ${userToken}`);
+    expect(myBookings.status).toBe(200);
+    expect(myBookings.body).toHaveLength(1);
+    expect(myBookings.body[0]).toMatchObject({
+      id: booking.body.id,
+      event_name: "Future Sounds",
+      tickets: 2,
+      total_price: 49,
+      status: "confirmed",
+    });
 
     const cancelled = await request(app)
       .post(`/api/bookings/${booking.body.id}/cancel`)
@@ -182,6 +266,35 @@ describe("booking inventory and cancellation", () => {
       .post(`/api/bookings/${booking.body.id}/cancel`)
       .set("Authorization", `Bearer ${userToken}`);
     expect(duplicateCancel.status).toBe(409);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(10);
+    expect((await prisma.booking.findUniqueOrThrow({ where: { id: booking.body.id } })).status).toBe("cancelled");
+  });
+
+  it("limits the My Bookings response to the authenticated user", async () => {
+    const adminToken = await createAdmin();
+    const event = await createEvent(adminToken);
+    const firstUserToken = await register();
+    const firstBooking = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .set("Authorization", `Bearer ${firstUserToken}`)
+      .send({ tickets: 1 });
+    const secondUserToken = await register("second@example.com");
+    const secondBooking = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .set("Authorization", `Bearer ${secondUserToken}`)
+      .send({ tickets: 2 });
+
+    const firstUserBookings = await request(app)
+      .get("/api/bookings/me")
+      .set("Authorization", `Bearer ${firstUserToken}`);
+    const secondUserBookings = await request(app)
+      .get("/api/bookings/me")
+      .set("Authorization", `Bearer ${secondUserToken}`);
+
+    expect(firstUserBookings.body.map((booking: { id: string }) => booking.id)).toEqual([firstBooking.body.id]);
+    expect(secondUserBookings.body.map((booking: { id: string }) => booking.id)).toEqual([secondBooking.body.id]);
+    expect(firstUserBookings.body[0].tickets).toBe(1);
+    expect(secondUserBookings.body[0].tickets).toBe(2);
   });
 
   it.each([0, -1, 1.5, 11])("rejects invalid booking quantity %s without changing seats", async (tickets) => {
@@ -195,6 +308,65 @@ describe("booking inventory and cancellation", () => {
 
     expect(response.status).toBe(tickets === 11 ? 409 : 422);
     expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(10);
+    expect(await prisma.booking.count({ where: { eventId: event.body.id } })).toBe(0);
+  });
+
+  it.each([null, "2"])("rejects a non-numeric ticket count %s without changing inventory", async (tickets) => {
+    const adminToken = await createAdmin();
+    const event = await createEvent(adminToken);
+    const userToken = await register();
+    const response = await request(app)
+      .post(`/api/events/${event.body.id}/book`)
+      .set("Authorization", `Bearer ${userToken}`)
+      .send({ tickets });
+
+    expect(response.status).toBe(422);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(10);
+    expect(await prisma.booking.count({ where: { eventId: event.body.id } })).toBe(0);
+  });
+
+  it("keeps inventory consistent when the same user submits repeated bookings", async () => {
+    const adminToken = await createAdmin();
+    const event = await createEvent(adminToken, eventPayload({ seats_available: 5 }));
+    const userToken = await register();
+    const bookingRequest = () =>
+      request(app)
+        .post(`/api/events/${event.body.id}/book`)
+        .set("Authorization", `Bearer ${userToken}`)
+        .send({ tickets: 2 });
+
+    const first = await bookingRequest();
+    const second = await bookingRequest();
+    const remaining = await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } });
+    const bookings = await prisma.booking.findMany({ where: { eventId: event.body.id } });
+    const reservedTickets = bookings.reduce((total, booking) => total + booking.tickets, 0);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(bookings).toHaveLength(2);
+    expect(remaining.seatsAvailable).toBe(1);
+    expect(remaining.seatsAvailable + reservedTickets).toBe(5);
+  });
+
+  it("prevents concurrent requests from overselling the remaining seats", async () => {
+    const adminToken = await createAdmin();
+    const event = await createEvent(adminToken, eventPayload({ seats_available: 5 }));
+    const userToken = await register();
+    const submit = () =>
+      request(app)
+        .post(`/api/events/${event.body.id}/book`)
+        .set("Authorization", `Bearer ${userToken}`)
+        .send({ tickets: 3 });
+
+    const responses = await Promise.all([submit(), submit()]);
+    const remaining = await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } });
+    const bookings = await prisma.booking.findMany({ where: { eventId: event.body.id } });
+    const reservedTickets = bookings.reduce((total, booking) => total + booking.tickets, 0);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+    expect(bookings).toHaveLength(1);
+    expect(remaining.seatsAvailable).toBe(2);
+    expect(remaining.seatsAvailable + reservedTickets).toBe(5);
   });
 
   it("prevents booking past events and cancellation after an event starts", async () => {
@@ -238,6 +410,8 @@ describe("booking inventory and cancellation", () => {
       .post(`/api/bookings/${booking.body.id}/cancel`)
       .set("Authorization", `Bearer ${otherToken}`);
     expect(denied.status).toBe(403);
+    expect((await prisma.event.findUniqueOrThrow({ where: { id: event.body.id } })).seatsAvailable).toBe(9);
+    expect((await prisma.booking.findUniqueOrThrow({ where: { id: booking.body.id } })).status).toBe("confirmed");
   });
 });
 
@@ -255,13 +429,33 @@ it("searches upcoming events by venue, category, price, and inclusive date range
     }),
   );
   const eventDay = event.body.starts_at.slice(0, 10);
-  const result = await request(app).get("/api/events/search").query({
+  const result = await request(app).get("/api/events").query({
+    name: "Sounds",
     venue: "main",
-    category: "concert",
+    category: "music",
+    min_price: 20,
     max_price: 30,
     start_date: eventDay,
     end_date: eventDay,
   });
   expect(result.status).toBe(200);
   expect(result.body.map((item: { id: string }) => item.id)).toEqual([event.body.id]);
+});
+
+it("seeds future events for all discovery categories and refreshes expired samples idempotently", async () => {
+  const seededAt = new Date();
+  await seedEvents(prisma, seededAt);
+  const codes = await prisma.event.findMany({ select: { code: true } });
+  expect(codes).toHaveLength(10);
+
+  const later = new Date(seededAt.getTime() + 90 * 24 * 60 * 60 * 1000);
+  await seedEvents(prisma, later);
+  const events = await prisma.event.findMany({ orderBy: { startsAt: "asc" } });
+
+  expect(events).toHaveLength(10);
+  expect(new Set(events.map((event) => event.category))).toEqual(
+    new Set(["music", "ideas", "sports", "theatre", "festival"]),
+  );
+  expect(events.every((event) => event.startsAt > later)).toBe(true);
+  expect(events.every((event) => event.imageUrl?.startsWith("/images/events/"))).toBe(true);
 });

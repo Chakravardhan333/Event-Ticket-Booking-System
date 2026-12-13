@@ -18,11 +18,41 @@ import {
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const emptyFilters = {
+  name: "",
+  venue: "",
+  category: "",
+  min_price: "",
+  max_price: "",
+  start_date: "",
+  end_date: "",
+};
+const categoryLabels = {
+  music: "Music",
+  concert: "Music",
+  ideas: "Ideas",
+  conference: "Ideas",
+  sports: "Sports",
+  theatre: "Theatre",
+  festival: "Festivals",
+  festivals: "Festivals",
+};
+const categoryArtwork = {
+  music: "/images/events/music.svg",
+  concert: "/images/events/music.svg",
+  ideas: "/images/events/ideas.svg",
+  conference: "/images/events/ideas.svg",
+  sports: "/images/events/sports.svg",
+  theatre: "/images/events/theatre.svg",
+  festival: "/images/events/festival.svg",
+  festivals: "/images/events/festival.svg",
+};
 const emptyEvent = {
   code: "",
   name: "",
   venue: "",
-  category: "concert",
+  category: "music",
+  image_url: "",
   starts_at: "",
   ticket_price: "",
   seats_available: "",
@@ -68,19 +98,13 @@ function App() {
   const [token, setToken] = useState(storedSession?.access_token || "");
   const [user, setUser] = useState(storedSession?.user || null);
   const [events, setEvents] = useState([]);
+  const [eventsLoading, setEventsLoading] = useState(true);
+  const [eventsError, setEventsError] = useState("");
   const [bookings, setBookings] = useState([]);
   const [activePage, setActivePage] = useState("events");
   const [authMode, setAuthMode] = useState("");
   const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
-  const [filters, setFilters] = useState({
-    name: "",
-    venue: "",
-    category: "",
-    min_price: "",
-    max_price: "",
-    start_date: "",
-    end_date: "",
-  });
+  const [filters, setFilters] = useState(emptyFilters);
   const [ticketCounts, setTicketCounts] = useState({});
   const [eventForm, setEventForm] = useState(emptyEvent);
   const [editingEvent, setEditingEvent] = useState(null);
@@ -95,18 +119,25 @@ function App() {
     window.setTimeout(() => setNotice(null), 4200);
   }, []);
 
-  const loadEvents = useCallback(async (nextFilters = {}) => {
+  const loadEvents = useCallback(async (nextFilters = emptyFilters) => {
     const query = new URLSearchParams();
     Object.entries(nextFilters).forEach(([key, value]) => {
       if (value) query.set(key, value);
     });
+    const queryString = query.toString();
+    setEventsLoading(true);
+    setEventsError("");
     try {
-      const results = await request(`/api/events/search?${query.toString()}`);
+      const results = await request(`/api/events${queryString ? `?${queryString}` : ""}`);
+      if (!Array.isArray(results)) throw new Error("The events service returned an invalid response.");
       setEvents(results);
     } catch (error) {
-      notify(error.message, "error");
+      setEvents([]);
+      setEventsError(error.message || "Events could not be loaded. Please try again.");
+    } finally {
+      setEventsLoading(false);
     }
-  }, [notify]);
+  }, []);
 
   const loadBookings = useCallback(async (activeToken = token) => {
     if (!activeToken) return;
@@ -118,8 +149,8 @@ function App() {
   }, [notify, token]);
 
   useEffect(() => {
-    loadEvents({});
-  }, []);
+    loadEvents(emptyFilters);
+  }, [loadEvents]);
 
   useEffect(() => {
     if (token) loadBookings(token);
@@ -163,13 +194,16 @@ function App() {
     }
     setBusy(true);
     try {
-      await request(`/api/events/${eventItem.id}/book`, {
+      const booking = await request(`/api/events/${eventItem.id}/book`, {
         method: "POST",
         token,
         body: JSON.stringify({ tickets: Number(ticketCounts[eventItem.id] || 1) }),
       });
-      notify(`You're going to ${eventItem.name}!`);
-      await Promise.all([loadEvents(), loadBookings()]);
+      const ticketLabel = booking.tickets === 1 ? "ticket" : "tickets";
+      notify(
+        `You're going to ${booking.event_name}! ${booking.tickets} ${ticketLabel} · $${Number(booking.total_price).toFixed(2)} total.`,
+      );
+      await Promise.all([loadEvents(filters), loadBookings()]);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -182,7 +216,7 @@ function App() {
     try {
       await request(`/api/bookings/${booking.id}/cancel`, { method: "POST", token });
       notify("Booking cancelled. Your seats have been released.");
-      await Promise.all([loadBookings(), loadEvents()]);
+      await Promise.all([loadBookings(), loadEvents(filters)]);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -206,8 +240,10 @@ function App() {
   async function saveEvent(event) {
     event.preventDefault();
     setBusy(true);
+    const creatingEvent = !editingEvent;
     const payload = {
       ...eventForm,
+      image_url: eventForm.image_url || null,
       starts_at: new Date(eventForm.starts_at).toISOString(),
       ticket_price: Number(eventForm.ticket_price),
       seats_available: Number(eventForm.seats_available),
@@ -225,7 +261,8 @@ function App() {
       setEventForm(emptyEvent);
       setEventModalOpen(false);
       notify(editingEvent ? "Event details updated." : "Your event is live.");
-      await loadEvents();
+      if (creatingEvent) setFilters(emptyFilters);
+      await loadEvents(creatingEvent ? emptyFilters : filters);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -238,7 +275,7 @@ function App() {
     try {
       await request(`/api/events/${eventItem.id}`, { method: "DELETE", token });
       notify("Event removed.");
-      await loadEvents();
+      await loadEvents(filters);
     } catch (error) {
       notify(error.message, "error");
     }
@@ -258,7 +295,7 @@ function App() {
       });
       setSeatCounts((current) => ({ ...current, [eventItem.id]: "" }));
       notify(`${seats} seats added.`);
-      await loadEvents();
+      await loadEvents(filters);
     } catch (error) {
       notify(error.message, "error");
     }
@@ -364,11 +401,11 @@ function App() {
                   <span className="sr-only">Category</span>
                   <select value={filters.category} onChange={(event) => setFilters({ ...filters, category: event.target.value })}>
                     <option value="">All experiences</option>
-                    <option value="concert">Music</option>
-                    <option value="conference">Ideas</option>
+                    <option value="music">Music</option>
+                    <option value="ideas">Ideas</option>
                     <option value="sports">Sports</option>
                     <option value="theatre">Theatre</option>
-                    <option value="festival">Festival</option>
+                    <option value="festival">Festivals</option>
                   </select>
                   <ChevronDown size={14} className="select-chevron" />
                 </label>
@@ -386,23 +423,44 @@ function App() {
               </form>
 
               <div className="event-toolbar">
-                <div className="result-count"><span>{events.length.toString().padStart(2, "0")}</span> things to look forward to</div>
+                <div className="result-count" aria-live="polite">
+                  <span>{eventsLoading ? "…" : eventsError ? "—" : events.length.toString().padStart(2, "0")}</span>
+                  {" "}{eventsLoading ? "Finding your next plan" : eventsError ? "Events unavailable" : "things to look forward to"}
+                </div>
                 <div className="sort-note"><Sparkles size={14} /> Thoughtfully picked for you</div>
               </div>
 
-              {events.length ? (
+              {eventsLoading ? (
+                <div className="event-grid event-grid-loading" role="status" aria-label="Loading events">
+                  {Array.from({ length: 3 }, (_, index) => (
+                    <div className="event-card event-card-skeleton" key={index}>
+                      <div className="skeleton-visual" />
+                      <div className="skeleton-content"><span /><span /><span /></div>
+                    </div>
+                  ))}
+                </div>
+              ) : eventsError ? (
+                <div className="empty-events events-error" role="alert">
+                  <span className="empty-icon"><CircleHelp size={25} /></span>
+                  <h3>We couldn't load the plans.</h3>
+                  <p>{eventsError}</p>
+                  <button className="button button-dark" onClick={() => loadEvents(filters)}>Try again <ArrowRight size={15} /></button>
+                </div>
+              ) : events.length ? (
                 <div className="event-grid">
                   {events.map((eventItem, index) => {
                     const started = new Date(eventItem.starts_at) <= new Date();
                     const soldOut = eventItem.seats_available === 0;
+                    const imageUrl = eventItem.image_url || categoryArtwork[eventItem.category] || categoryArtwork.festival;
                     return (
                       <article className={`event-card event-color-${index % 4}`} key={eventItem.id}>
-                        <div className="event-visual">
+                        <div className="event-visual has-image">
+                          <img className="event-image" src={imageUrl} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} />
                           <div className="visual-shape shape-back" />
                           <div className="visual-shape shape-front" />
-                          <span className="event-category">{eventItem.category}</span>
+                          <span className="event-category">{categoryLabels[eventItem.category] || eventItem.category}</span>
                           <div className="visual-title">{eventItem.name.split(" ").slice(0, 2).join(" ")}</div>
-                          <span className="visual-number">0{index + 1}</span>
+                          <span className="visual-number">{String(index + 1).padStart(2, "0")}</span>
                           <div className="event-date-badge"><strong>{formatDate(eventItem.starts_at, { month: "short", day: "2-digit" }).split(" ")[1]}</strong><span>{formatDate(eventItem.starts_at, { month: "short" }).toUpperCase()}</span></div>
                           <span className="visual-spark">✳</span>
                         </div>
@@ -439,12 +497,12 @@ function App() {
               ) : (
                 <div className="empty-events">
                   <span className="empty-icon"><Ticket size={25} /></span>
-                  <h3>No plans found. Yet.</h3>
+                  <h3>No plans match just yet.</h3>
                   <p>Try a different search, or check back soon for something good.</p>
-                  <button className="text-button" onClick={() => { const clean = { name: "", venue: "", category: "", min_price: "", max_price: "", start_date: "", end_date: "" }; setFilters(clean); loadEvents(clean); }}>Clear all filters <ArrowRight size={15} /></button>
+                  <button className="text-button" onClick={() => { setFilters(emptyFilters); loadEvents(emptyFilters); }}>Clear all filters <ArrowRight size={15} /></button>
                 </div>
               )}
-              {events.length > 0 && <button className="button button-outline browse-more" onClick={() => loadEvents(filters)}>Refresh events <ArrowRight size={15} /></button>}
+              {!eventsLoading && !eventsError && events.length > 0 && <button className="button button-outline browse-more" onClick={() => loadEvents(filters)}>Refresh events <ArrowRight size={15} /></button>}
             </section>
 
             <section className="promise-band" id="how-it-works">
@@ -515,8 +573,9 @@ function App() {
             <h2 id="event-modal-title">{editingEvent ? "Edit the details." : "Make it an occasion."}</h2>
             <form className="stacked-form" onSubmit={saveEvent}>
               <label>Event name<input required minLength="2" maxLength="160" value={eventForm.name} onChange={(event) => setEventForm({ ...eventForm, name: event.target.value })} placeholder="Something wonderful" /></label>
-              <div className="form-two-col"><label>Event code<input required minLength="2" maxLength="40" value={eventForm.code} onChange={(event) => setEventForm({ ...eventForm, code: event.target.value })} placeholder="EVT-2026-01" /></label><label>Category<select value={eventForm.category} onChange={(event) => setEventForm({ ...eventForm, category: event.target.value })}><option value="concert">Concert</option><option value="conference">Conference</option><option value="sports">Sports</option><option value="theatre">Theatre</option><option value="festival">Festival</option></select></label></div>
+              <div className="form-two-col"><label>Event code<input required minLength="2" maxLength="40" value={eventForm.code} onChange={(event) => setEventForm({ ...eventForm, code: event.target.value })} placeholder="EVT-2026-01" /></label><label>Category<select value={eventForm.category} onChange={(event) => setEventForm({ ...eventForm, category: event.target.value })}><option value="music">Music</option><option value="ideas">Ideas</option><option value="sports">Sports</option><option value="theatre">Theatre</option><option value="festival">Festivals</option></select></label></div>
               <label>Venue<input required minLength="2" maxLength="160" value={eventForm.venue} onChange={(event) => setEventForm({ ...eventForm, venue: event.target.value })} placeholder="The Grand Hall" /></label>
+              <label>Image URL<input maxLength="2048" value={eventForm.image_url || ""} onChange={(event) => setEventForm({ ...eventForm, image_url: event.target.value })} placeholder="/images/events/music.svg" /></label>
               <div className="form-two-col"><label>Date &amp; time<input type="datetime-local" required value={eventForm.starts_at} onChange={(event) => setEventForm({ ...eventForm, starts_at: event.target.value })} /></label><label>Ticket price ($)<input type="number" min="0" step="0.01" required value={eventForm.ticket_price} onChange={(event) => setEventForm({ ...eventForm, ticket_price: event.target.value })} placeholder="24.00" /></label></div>
               <label>Seats available<input type="number" min="0" step="1" required value={eventForm.seats_available} onChange={(event) => setEventForm({ ...eventForm, seats_available: event.target.value })} placeholder="100" /></label>
               <button className="button button-dark modal-submit" disabled={busy}>{editingEvent ? "Save changes" : "Publish event"} <ArrowRight size={16} /></button>

@@ -15,6 +15,7 @@ interface EventInput {
   name: string;
   venue: string;
   category: string;
+  imageUrl: string | null;
   startsAt: Date;
   ticketPrice: number;
   seatsAvailable: number;
@@ -68,6 +69,18 @@ function readEventInput(value: unknown): EventInput {
   const startsAtValue = readString(value.starts_at, "starts_at");
   const startsAt = new Date(startsAtValue);
   if (Number.isNaN(startsAt.getTime())) return invalid("starts_at must be a valid date and time");
+  const imageUrlValue = value.image_url;
+  const imageUrl =
+    imageUrlValue === undefined || imageUrlValue === null || imageUrlValue === ""
+      ? null
+      : readString(imageUrlValue, "image_url", 2048);
+  if (
+    imageUrl &&
+    !imageUrl.startsWith("/") &&
+    !/^https?:\/\/\S+$/i.test(imageUrl)
+  ) {
+    return invalid("image_url must be a relative path or an http(s) URL");
+  }
 
   if (
     typeof value.ticket_price !== "number" ||
@@ -83,6 +96,7 @@ function readEventInput(value: unknown): EventInput {
     name: readString(value.name, "name"),
     venue: readString(value.venue, "venue"),
     category: readString(value.category, "category", 60).toLowerCase(),
+    imageUrl,
     startsAt,
     ticketPrice: value.ticket_price,
     seatsAvailable: readInteger(value.seats_available, "seats_available", 0),
@@ -96,6 +110,7 @@ function eventDto(event: Event) {
     name: event.name,
     venue: event.venue,
     category: event.category,
+    image_url: event.imageUrl,
     starts_at: event.startsAt.toISOString(),
     ticket_price: event.ticketPrice,
     seats_available: event.seatsAvailable,
@@ -187,12 +202,23 @@ function parseSearch(request: Request): Prisma.EventWhereInput {
   const startsAt: Prisma.DateTimeFilter = { gt: new Date() };
   if (startDate) startsAt.gte = startDate;
   if (endDate) startsAt.lt = endDate;
+  const normalizedCategory = category?.toLowerCase();
+  const categoryAliases: Record<string, string[]> = {
+    music: ["music", "concert"],
+    concert: ["concert", "music"],
+    ideas: ["ideas", "conference"],
+    conference: ["conference", "ideas"],
+    festival: ["festival", "festivals"],
+    festivals: ["festivals", "festival"],
+  };
 
   return {
     startsAt,
     ...(name ? { name: { contains: name } } : {}),
     ...(venue ? { venue: { contains: venue } } : {}),
-    ...(category ? { category: { equals: category.toLowerCase() } } : {}),
+    ...(normalizedCategory
+      ? { category: { in: categoryAliases[normalizedCategory] ?? [normalizedCategory] } }
+      : {}),
     ...(minPrice !== undefined || maxPrice !== undefined
       ? {
           ticketPrice: {
