@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,8 +39,6 @@ def event_payload(**overrides):
 
 def create_admin(client, database):
     register(client, "admin@example.com")
-    import sqlite3
-
     with sqlite3.connect(database) as connection:
         connection.execute("UPDATE users SET role = 'admin' WHERE email = ?", ("admin@example.com",))
     response = client.post(
@@ -69,17 +68,40 @@ def test_registration_login_and_admin_only_event_creation(api):
     assert created.json()["code"] == "EVT-100"
 
 
+def test_duplicate_registration_is_rejected_and_password_can_be_used_to_log_in(api):
+    client, _ = api
+    register(client)
+    duplicate = client.post(
+        "/api/auth/register",
+        json={"name": "Guest", "email": "GUEST@example.com", "password": "correct horse battery"},
+    )
+    assert duplicate.status_code == 409
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "guest@example.com", "password": "correct horse battery"},
+    )
+    assert login.status_code == 200
+    assert login.json()["user"]["email"] == "guest@example.com"
+
+
 def test_duplicate_event_code_is_rejected_on_create_and_update(api):
     client, database = api
     token = create_admin(client, database)
     headers = {"Authorization": f"Bearer {token}"}
     first = client.post("/api/events", json=event_payload(), headers=headers)
+    duplicate_create = client.post(
+        "/api/events",
+        json=event_payload(code="evt-100"),
+        headers=headers,
+    )
     duplicate = client.post(
         "/api/events",
         json=event_payload(code="EVT-200"),
         headers=headers,
     )
     assert first.status_code == duplicate.status_code == 201
+    assert duplicate_create.status_code == 409
+    assert "code" in duplicate_create.json()["detail"].lower()
     rejected = client.put(
         f"/api/events/{duplicate.json()['id']}",
         json=event_payload(code="EVT-100"),
@@ -87,6 +109,23 @@ def test_duplicate_event_code_is_rejected_on_create_and_update(api):
     )
     assert rejected.status_code == 409
     assert "code" in rejected.json()["detail"].lower()
+
+
+def test_admin_can_update_and_delete_an_event(api):
+    client, database = api
+    headers = {"Authorization": f"Bearer {create_admin(client, database)}"}
+    created = client.post("/api/events", json=event_payload(), headers=headers).json()
+    updated = client.put(
+        f"/api/events/{created['id']}",
+        json=event_payload(code="EVT-UPDATED", name="New Sounds"),
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["code"] == "EVT-UPDATED"
+    assert updated.json()["name"] == "New Sounds"
+    deleted = client.delete(f"/api/events/{created['id']}", headers=headers)
+    assert deleted.status_code == 204
+    assert client.get("/api/events").json() == []
 
 
 @pytest.mark.parametrize("tickets", [0, -1, 1.5, 11])
@@ -153,6 +192,7 @@ def test_cannot_book_past_event_or_cancel_another_users_booking(api):
         headers={"Authorization": f"Bearer {first_user}"},
     )
     assert booking.status_code == 409
+    assert client.get("/api/events").json() == []
 
     future_event = client.post(
         "/api/events",
@@ -216,8 +256,6 @@ def test_admin_can_add_seats_and_bookings_cannot_be_cancelled_after_event_starts
         json={"tickets": 1},
         headers={"Authorization": f"Bearer {user_token}"},
     ).json()
-    import sqlite3
-
     with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE events SET starts_at = ? WHERE id = ?",
@@ -228,4 +266,7 @@ def test_admin_can_add_seats_and_bookings_cannot_be_cancelled_after_event_starts
         headers={"Authorization": f"Bearer {user_token}"},
     )
     assert cancelled.status_code == 409
-    assert client.get("/api/bookings/me", headers={"Authorization": f"Bearer {user_token}"}).json()[0]["status"] == "confirmed"
+    bookings = client.get(
+        "/api/bookings/me", headers={"Authorization": f"Bearer {user_token}"}
+    ).json()
+    assert bookings[0]["status"] == "confirmed"
