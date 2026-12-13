@@ -1,18 +1,28 @@
 # Test Report
 
-## Backend
+## Node API
 
 Command:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+npm --prefix backend test
 ```
 
-Result: **12 passed**. pytest also reports one upstream Starlette/httpx deprecation warning from the TestClient compatibility layer; it does not affect the results.
+Result: **13 passed**.
 
-Covered behaviors include authentication and admin authorization, unique event codes, ticket validation and inventory preservation, purchase-time total calculation, cancellation ownership and status transitions, past-event restrictions, seat addition, event searching, and date-range filtering.
+Coverage includes registration/login, duplicate accounts and event codes, admin access and event CRUD, ticket validation and inventory preservation, purchase-time totals, booking ownership, cancellation limits, seat restoration, past-event restrictions, and search filters.
 
-## Frontend
+Build command:
+
+```powershell
+npm --prefix backend run build
+```
+
+Result: **passed** with Prisma Client generation and TypeScript compilation.
+
+Runtime dependency audit (`npm --prefix backend audit --omit=dev`): **0 vulnerabilities**.
+
+## React frontend
 
 Command:
 
@@ -24,4 +34,4 @@ Result: **passed** with Vite production assets generated.
 
 ## Browser smoke check
 
-Local browser verification confirmed event discovery, registration, booking, the My Tickets view, and the administrator event-creation form. API integration tests additionally cover cancellation and seat restoration.
+The SPA's registration, booking, My Tickets, and administrator event form were exercised against the replacement API. The Jest/Supertest suite validates cancellation and seat restoration against Express/Prisma.

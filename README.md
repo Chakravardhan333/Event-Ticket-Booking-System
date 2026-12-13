@@ -4,15 +4,15 @@ Gather is a full-stack event discovery and ticket booking app. Browse upcoming e
 
 ## Stack
 
-- **API:** Python 3.10+, FastAPI, SQLite, JWT bearer authentication
+- **API:** Node.js 24+, TypeScript, Express 5, Prisma 6, SQLite, JWT bearer authentication
 - **SPA:** React 19, Vite, Tailwind CSS 4
-- **Tests:** pytest and FastAPI's TestClient
+- **Tests:** Jest, Supertest, and a separate on-disk SQLite test database
 
-SQLite is stored on disk at `data/tickets.sqlite3` by default. Booking and cancellation use SQLite write transactions so seat inventory and booking state change together.
+SQLite is stored on disk at `backend/prisma/dev.db` by default. Booking and cancellation use Prisma transactions so booking state and seat inventory change together.
 
 ## Screenshots
 
-The screenshots below show the local preview events. Start the API and frontend using the setup steps before capturing new screenshots.
+The screenshots show upcoming events in the discovery page.
 
 ![Gather event discovery and booking cards](screenshots/discovery.png)
 ![Upcoming events and ticket booking cards](screenshots/events.png)
@@ -21,54 +21,58 @@ The screenshots below show the local preview events. Start the API and frontend 
 
 ### 1. Configure and start the API
 
-From the repository root, create a Python environment and install the backend dependencies:
+From the repository root, copy the example environment file and set a private JWT key and administrator credentials:
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+Copy-Item backend\.env.example backend\.env
 ```
 
-Set a signing key and bootstrap an administrator. Configure a new strong signing key for any non-local deployment:
+Edit `backend\.env` and set `JWT_SECRET` to a random value of at least 32 characters. To bootstrap an administrator, uncomment and set both `KATA_ADMIN_EMAIL` and `KATA_ADMIN_PASSWORD`. Alternatively, set those two variables in the terminal before starting the API.
+
+Install dependencies, apply the checked-in SQLite migration, and start Express:
 
 ```powershell
-$env:JWT_SECRET = "replace-this-with-a-long-random-secret"
-$env:KATA_ADMIN_EMAIL = "admin@example.com"
-$env:KATA_ADMIN_PASSWORD = "choose-a-strong-admin-password"
-python -m uvicorn app.main:app --reload
+Set-Location backend
+npm install
+npx prisma migrate deploy
+npm run dev
 ```
 
-The API listens on `http://localhost:8000`; its interactive API reference is at `http://localhost:8000/docs`. The administrator account is created the first time the database starts when both admin variables are set. Public registration always creates a regular user.
-
-Optional configuration:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DATABASE_PATH` | `data/tickets.sqlite3` | SQLite database location |
-| `JWT_SECRET` | development-only value | JWT signing secret; set a unique secret outside local development |
-| `KATA_ADMIN_EMAIL` | unset | Email for the first administrator |
-| `KATA_ADMIN_PASSWORD` | unset | Password for the first administrator |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins |
+The API listens on `http://localhost:8000`. Public registration always creates a regular user; the configured administrator is created or promoted on startup.
 
 ### 2. Start the React app
 
-In a second terminal:
+In another terminal, from the repository root:
 
 ```powershell
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. To point the frontend at another API origin, set `VITE_API_URL` before starting Vite. Restart the dev server after changing environment variables.
+Open `http://localhost:5173`. To use another API origin, set `VITE_API_URL` before starting Vite and update the API's `CORS_ORIGINS` accordingly.
 
-### 3. Run tests and build
+### 3. Run tests and builds
+
+From the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+npm --prefix backend test
+npm --prefix backend run build
 npm run build
 ```
 
-See [TEST_REPORT.md](./TEST_REPORT.md) for the latest recorded results.
+The backend test script resets only `backend/prisma/test.db`; it does not touch the development database. See [TEST_REPORT.md](./TEST_REPORT.md) for the latest recorded results.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | `file:./dev.db` | Prisma SQLite URL (resolved relative to `backend/prisma/schema.prisma`) |
+| `JWT_SECRET` | Required | JWT signing secret; configure a private value of at least 32 characters |
+| `PORT` | `8000` | API listening port |
+| `KATA_ADMIN_EMAIL` | Unset | Email for the administrator bootstrapped at API startup |
+| `KATA_ADMIN_PASSWORD` | Unset | Password for the bootstrapped administrator |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins |
 
 ## API overview
 
