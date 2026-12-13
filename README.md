@@ -106,3 +106,10 @@ The required verbatim AI chat export is **not included yet**: this environment d
 - Capture and review screenshots for the final application and keep them in `screenshots/`.
 - Add the unedited AI conversation export(s) to `prompts/` as required by the assessment.
 - Create a fresh repository and make the required first commit after receiving the assessment.
+
+To prepare a private Git submission after committing all changes:
+
+```powershell
+git bundle create submission.bundle --all
+git bundle verify submission.bundle
+```
